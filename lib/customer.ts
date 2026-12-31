@@ -367,15 +367,20 @@ export class Customer {
     const _method = 'addaddress';
     this.lock(_method);
     try{
-      const keys = metadataElements(this._metadata,'addr');
-      address.id = 'addr-' + keys.length + 1;
+      const keys = Object.keys(this._metadata || {}).filter(k => /^addr-\d+$/.test(k));
+      let n = keys.length;
+      address.id = 'addr-' + n + 1;
+      while (this._metadata[address.id]) {
+        n += 1;
+        address.id = 'addr-' + n + 1;
+      }
       if(address.phone) {
         address.phone = normalizePhone(address.phone);
       }
       this._metadata[address.id] = JSON.stringify(address,null,0);
       const customer = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata, expand: ['cash_balance']}
+        {metadata: { [address.id]: this._metadata[address.id] }, expand: ['cash_balance']}
       );
       
       this._metadata = customer.metadata;
@@ -404,7 +409,7 @@ export class Customer {
       this._metadata[address.id] = null;
       const customer = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata, expand: ['cash_balance']}
+        {metadata: { [address.id]: '' }, expand: ['cash_balance']}
       );
       
       this._metadata = customer.metadata;
@@ -435,7 +440,7 @@ export class Customer {
       this._metadata[address.id] = JSON.stringify(address,null,0);
       const customer = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata, expand: ['cash_balance']}
+        {metadata: { [address.id]: this._metadata[address.id] }, expand: ['cash_balance']}
       );
       
       this._metadata = customer.metadata;
@@ -778,7 +783,10 @@ export class Customer {
   
       const customer = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata}
+        {metadata: {
+          allowCredit: this._metadata.allowCredit == null ? '' : this._metadata.allowCredit,
+          creditbalance: this._metadata.creditbalance == null ? '' : this._metadata.creditbalance
+        }}
       );
   
       //
@@ -813,7 +821,7 @@ export class Customer {
       this._metadata['cashbalance'] = JSON.stringify(cashbalance,null,0);
       const customer = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata,expand:['cash_balance']}
+        {metadata: { cashbalance: this._metadata.cashbalance },expand:['cash_balance']}
       );
   
       this._cashbalance = customer.cash_balance ||{};
@@ -990,7 +998,7 @@ export class Customer {
         this._metadata['allowCredit'] = null;
         const customer = await $stripe.customers.update(
           this._id,
-          {metadata: this._metadata}
+          {metadata: { creditbalance: '', allowCredit: '' }}
         );
         this._sources.splice(index, 1);
         //
@@ -1005,7 +1013,7 @@ export class Customer {
         this._metadata['cashbalance'] = null;
         const customer = await $stripe.customers.update(
           this._id,
-          {metadata: this._metadata}
+          {metadata: { cashbalance: '' }}
         );
     
         this._sources.splice(index, 1);
@@ -1126,7 +1134,7 @@ export class Customer {
     try{
       const updated:any= {
         expand: ['cash_balance'],
-        metadata:this._metadata
+        metadata: {}
       };
       if(identity.fname){
         updated.metadata.fname = identity.fname;
@@ -1201,7 +1209,7 @@ export class Customer {
       this._metadata[WALLET_BALANCE_META] = String(this._balance);
       const stripe = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata}
+        {metadata: { [WALLET_BALANCE_META]: String(this._balance) }}
       );
       this._metadata = stripe.metadata;
       stripeInvoiceBalance = stripe.balance;
