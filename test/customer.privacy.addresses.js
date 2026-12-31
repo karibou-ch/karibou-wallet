@@ -7,7 +7,7 @@ const options = require('../config-test');
 config.configure(options.payment);
 
 const should = require('should');
-const { CustomerPrivacy, $stripe, unxor } = require('../dist');
+const { CustomerPrivacy, Customer, $stripe, unxor } = require('../dist');
 
 describe('customer.privacy.addresses', function() {
   this.timeout(20000);
@@ -219,5 +219,79 @@ describe('customer.privacy.addresses', function() {
     const stripe = await $stripe.customers.retrieve(unxor(privacy.id));
     stripe.metadata.kng_balance.should.equal('0');
     stripe.metadata.fname.should.equal('Niklaus');
+  });
+
+  it('address ids follow the addr-01 sequence and are never reused', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.seq@example.test',
+      'Tony',
+      'Hoare',
+      '+41791110000',
+      '900027'
+    );
+    created.push(privacy.id);
+
+    const address = {
+      name: 'Seq',
+      note: '',
+      floor: '1',
+      streetAddress: 'rue seq 1',
+      region: 'Genève',
+      postalCode: '1204',
+      lat: 46.2,
+      lng: 6.14
+    };
+    const first = await privacy.addressAdd(address);
+    const second = await privacy.addressAdd(address);
+    await privacy.addressRemove({ id: first.id });
+    const third = await privacy.addressAdd(address);
+
+    first.id.should.equal('addr-01');
+    second.id.should.equal('addr-11');
+    third.id.should.equal('addr-21');
+  });
+
+  it('Customer and CustomerPrivacy share one address book', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.shared@example.test',
+      'John',
+      'Backus',
+      '+41792220000',
+      '900028'
+    );
+    created.push(privacy.id);
+    const customer = await Customer.get(privacy.id);
+
+    const home = await customer.addressAdd({
+      name: 'Home',
+      note: '',
+      floor: '1',
+      streetAddress: 'rue shared 1',
+      region: 'Genève',
+      postalCode: '1207',
+      phone: '079 222 00 01',
+      lat: 46.2,
+      lng: 6.14
+    });
+    const loaded = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    const work = await loaded.addressAdd({
+      name: 'Work',
+      note: '',
+      floor: '2',
+      streetAddress: 'rue shared 2',
+      region: 'Genève',
+      postalCode: '1208',
+      lat: 46.2,
+      lng: 6.14
+    });
+    await customer.addressUpdate({ id: work.id, name: 'Work updated' });
+
+    const fresh = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    fresh.addresses.map(a => a.id).should.eql([home.id, work.id]);
+    fresh.addresses.find(a => a.id === home.id).primary.should.equal(true);
+    fresh.addresses.find(a => a.id === home.id).phone.should.equal('+41792220001');
+    fresh.addresses.find(a => a.id === work.id).name.should.equal('Work updated');
+    customer.addresses.map(a => a.id).should.eql([home.id, work.id]);
+    customer.addresses.find(a => a.id === home.id).primary.should.equal(true);
   });
 });
