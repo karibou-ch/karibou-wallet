@@ -299,6 +299,35 @@ describe('customer.privacy.addresses', function() {
     customer.addresses.map(a => a.id).should.eql([good.id]);
   });
 
+  it('profile update and promote over an unreadable address do not cache a partial book', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.partial@example.test',
+      'Ada',
+      'Lovelace',
+      '+41795550001',
+      '900031'
+    );
+    created.push(privacy.id);
+    const good = await privacy.addressAdd({ name: 'Good', streetAddress: 'rue good', postalCode: '1210' });
+    await $stripe.customers.update(unxor(privacy.id), {
+      metadata: { 'addr-11': '{not-json' }
+    });
+    const editable = await CustomerPrivacy.edit(privacy.id);
+
+    await editable.updateProfile({ email: 'privacy.addr.partial2@example.test' });
+    await editable.addressPromote(good.id);
+
+    let failed = false;
+    try {
+      await CustomerPrivacy.get(privacy.id, { mode: 'load' });
+    } catch (err) {
+      failed = true;
+    }
+    failed.should.equal(true);
+    const stripe = await $stripe.customers.retrieve(unxor(privacy.id));
+    stripe.email.should.equal('privacy.addr.partial2@example.test');
+  });
+
   it('Customer and CustomerPrivacy share one address book', async function() {
     const privacy = await CustomerPrivacy.create(
       'privacy.addr.shared@example.test',
