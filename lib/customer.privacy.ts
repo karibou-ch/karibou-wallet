@@ -28,22 +28,25 @@ function cacheKeys(id: string) {
   return [stripeId, publicIdOf(stripeId)];
 }
 
-function parseAddresses(metadata: Record<string, string>): PrivacyAddress[] {
-  const keys = Object.keys(metadata || {}).filter(k => /^addr-\d+$/.test(k)).sort((a, b) => {
-    return parseInt(a.slice(5), 10) - parseInt(b.slice(5), 10);
+//
+// strict=false is for payment paths, where an unreadable address must not block the customer
+export function parseAddressBook(metadata: Record<string, string>, { strict = true }: { strict?: boolean } = {}): PrivacyAddress[] {
+  const keys = Object.keys(metadata || {}).filter(isAddressKey).sort((a, b) => {
+    return addressNumber(a) - addressNumber(b);
   });
   const primary = metadata && metadata[ADDR_PRIMARY];
   const addresses: PrivacyAddress[] = [];
   for (const key of keys) {
     const raw = metadata[key];
     if (raw == null || raw === '') continue;
-    let parsed: PrivacyAddress;
+    let parsed: PrivacyAddress | null;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      throw new Error('Address metadata is unreadable');
+      parsed = null;
     }
     if (!parsed || typeof parsed !== 'object') {
+      if (!strict) continue;
       throw new Error('Address metadata is unreadable');
     }
     parsed.id = parsed.id || key;
@@ -56,26 +59,38 @@ function parseAddresses(metadata: Record<string, string>): PrivacyAddress[] {
   return addresses;
 }
 
-function isAddressKey(key: string) {
+export function isAddressKey(key: string) {
   return /^addr-\d+$/.test(key);
+}
+
+export function isAddressBookKey(key: string) {
+  return isAddressKey(key) || key === ADDR_SEQ || key === ADDR_PRIMARY;
+}
+
+export function addressBookMetadata(metadata: Record<string, string>) {
+  const book: Record<string, string> = {};
+  Object.keys(metadata || {}).filter(isAddressBookKey).forEach(key => {
+    book[key] = metadata[key];
+  });
+  return book;
 }
 
 function addressNumber(key: string) {
   return parseInt(String(key).slice(5), 10) || 0;
 }
 
+//
+// ids keep the historical Customer format: 'addr-' + n + '1' gives addr-01, addr-11, addr-21...
+// addr_seq only grows, so a removed id is never given to a new address
 function nextAddressId(metadata: Record<string, string>) {
-  const keys = Object.keys(metadata || {}).filter(isAddressKey);
-  let seq = parseInt((metadata && metadata[ADDR_SEQ]) || '0', 10) || 0;
-  for (const key of keys) {
-    seq = Math.max(seq, addressNumber(key));
-  }
-  let id = 'addr-' + (seq + 1);
+  const count = Object.keys(metadata || {}).filter(isAddressKey).length;
+  let n = Math.max(parseInt((metadata && metadata[ADDR_SEQ]) || '0', 10) || 0, count);
+  let id = 'addr-' + n + '1';
   while (metadata && metadata[id]) {
-    seq += 1;
-    id = 'addr-' + (seq + 1);
+    n += 1;
+    id = 'addr-' + n + '1';
   }
-  return { seq: seq + 1, id };
+  return { seq: n + 1, id };
 }
 
 function encodeAddress(address: PrivacyAddress) {
@@ -113,7 +128,7 @@ export class CustomerPrivacy {
     this._lname = (stripe.metadata && stripe.metadata.lname) || '';
     this._uid = (stripe.metadata && stripe.metadata.uid) || '';
     this._metadata = stripe.metadata || {};
-    this._addresses = parseAddresses(this._metadata);
+    this._addresses = parseAddressBook(this._metadata);
     this._address = stripe.address || null;
     this._shipping = stripe.shipping || null;
     nonEnumerableProperties(this);
@@ -155,6 +170,10 @@ export class CustomerPrivacy {
 
   get addresses() {
     return this._addresses.slice();
+  }
+
+  get addressMetadata() {
+    return addressBookMetadata(this._metadata);
   }
 
   get address() {
@@ -237,7 +256,7 @@ export class CustomerPrivacy {
     this._phone = stripe.phone || '';
     this._fname = this._metadata.fname || '';
     this._lname = this._metadata.lname || '';
-    this._addresses = parseAddresses(this._metadata);
+    this._addresses = parseAddressBook(this._metadata);
     this._address = stripe.address || null;
     this._shipping = stripe.shipping || null;
     this.store();
@@ -251,7 +270,7 @@ export class CustomerPrivacy {
     });
     const stripe = await $stripe.customers.update(this._id, { metadata });
     this._metadata = stripe.metadata || {};
-    this._addresses = parseAddresses(this._metadata);
+    this._addresses = parseAddressBook(this._metadata);
     this.store();
     return this;
   }
@@ -337,7 +356,7 @@ export class CustomerPrivacy {
     const stripe = await $stripe.customers.update(this._id, { address });
     this._address = stripe.address || null;
     this._metadata = stripe.metadata || this._metadata;
-    this._addresses = parseAddresses(this._metadata);
+    this._addresses = parseAddressBook(this._metadata);
     this.store();
     return this._address;
   }
@@ -346,7 +365,7 @@ export class CustomerPrivacy {
     const stripe = await $stripe.customers.update(this._id, { shipping });
     this._shipping = stripe.shipping || null;
     this._metadata = stripe.metadata || this._metadata;
-    this._addresses = parseAddresses(this._metadata);
+    this._addresses = parseAddressBook(this._metadata);
     this.store();
     return this._shipping;
   }
@@ -367,7 +386,7 @@ export class CustomerPrivacy {
     this._metadata = stripe.metadata || this._metadata;
     this._fname = this._metadata.fname || this._fname;
     this._lname = this._metadata.lname || this._lname;
-    this._addresses = parseAddresses(this._metadata);
+    this._addresses = parseAddressBook(this._metadata);
     this.store();
     return this;
   }
