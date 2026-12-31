@@ -1,6 +1,6 @@
 import { strict as assert } from 'assert';
 import { $stripe, stripeParseError, xor, unxor, normalizePhone, KngPaymentAddress } from './payments';
-import Config from './config';
+import Config, { nonEnumerableProperties } from './config';
 
 const privacyCache = new (require('lru-cache').LRUCache)({ ttl: 1000 * 60 * 60 * 24, max: 2000 });
 
@@ -56,6 +56,28 @@ function parseAddresses(metadata: Record<string, string>): PrivacyAddress[] {
   return addresses;
 }
 
+function isAddressKey(key: string) {
+  return /^addr-\d+$/.test(key);
+}
+
+function addressNumber(key: string) {
+  return parseInt(String(key).slice(5), 10) || 0;
+}
+
+function nextAddressId(metadata: Record<string, string>) {
+  const keys = Object.keys(metadata || {}).filter(isAddressKey);
+  let seq = parseInt((metadata && metadata[ADDR_SEQ]) || '0', 10) || 0;
+  for (const key of keys) {
+    seq = Math.max(seq, addressNumber(key));
+  }
+  let id = 'addr-' + (seq + 1);
+  while (metadata && metadata[id]) {
+    seq += 1;
+    id = 'addr-' + (seq + 1);
+  }
+  return { seq: seq + 1, id };
+}
+
 function encodeAddress(address: PrivacyAddress) {
   const payload = JSON.stringify(address);
   if (payload.length > META_LIMIT) {
@@ -94,6 +116,7 @@ export class CustomerPrivacy {
     this._addresses = parseAddresses(this._metadata);
     this._address = stripe.address || null;
     this._shipping = stripe.shipping || null;
+    nonEnumerableProperties(this);
     this.store();
   }
 
@@ -194,6 +217,7 @@ export class CustomerPrivacy {
     try {
       const stripe = await $stripe.customers.retrieve(stripeIdOf(id)) as any;
       if (stripe.deleted) {
+        CustomerPrivacy.clearCache(id);
         throw new Error('Ce compte client a été définitivement supprimé');
       }
       return new CustomerPrivacy(stripe);
@@ -204,6 +228,10 @@ export class CustomerPrivacy {
 
   private async retrieveFresh() {
     const stripe = await $stripe.customers.retrieve(this._id) as any;
+    if (stripe.deleted) {
+      CustomerPrivacy.clearCache(this._id);
+      throw new Error('Ce compte client a été définitivement supprimé');
+    }
     this._metadata = stripe.metadata || {};
     this._email = stripe.email || '';
     this._phone = stripe.phone || '';
@@ -230,19 +258,22 @@ export class CustomerPrivacy {
 
   async addressAdd(address: PrivacyAddress) {
     await this.retrieveFresh();
-    const seq = parseInt(this._metadata[ADDR_SEQ] || '0', 10) + 1;
-    const id = 'addr-' + seq;
+    const next = nextAddressId(this._metadata);
+    const id = next.id;
+    const currentPrimary = this._addresses.find(a => a.primary);
     const stored: PrivacyAddress = Object.assign({}, address, {
       id,
       phone: address.phone ? normalizePhone(address.phone) : address.phone,
       primary: this._addresses.length === 0
     });
     const patch: Record<string, string> = {
-      [ADDR_SEQ]: String(seq),
+      [ADDR_SEQ]: String(next.seq),
       [id]: encodeAddress(stored)
     };
-    if (!this._metadata[ADDR_PRIMARY] || this._addresses.length === 0) {
+    if (this._addresses.length === 0) {
       patch[ADDR_PRIMARY] = id;
+    } else if (!this._metadata[ADDR_PRIMARY] && currentPrimary) {
+      patch[ADDR_PRIMARY] = currentPrimary.id;
     }
     await this.patchMetadata(patch);
     return Object.assign({}, stored);
@@ -250,14 +281,20 @@ export class CustomerPrivacy {
 
   async addressUpdate(address: PrivacyAddress) {
     assert(address && address.id);
+    if (!isAddressKey(address.id)) {
+      throw new Error('Unknown address');
+    }
     await this.retrieveFresh();
     if (!this._metadata[address.id]) {
       throw new Error('Unknown address');
     }
     const current = this._addresses.find(a => a.id === address.id);
+    const phone = address.phone != null && address.phone !== ''
+      ? normalizePhone(address.phone)
+      : (current && current.phone);
     const stored: PrivacyAddress = Object.assign({}, current, address, {
       id: address.id,
-      phone: address.phone ? normalizePhone(address.phone) : address.phone
+      phone
     });
     await this.patchMetadata({ [address.id]: encodeAddress(stored) });
     return Object.assign({}, stored);
@@ -265,7 +302,13 @@ export class CustomerPrivacy {
 
   async addressRemove(address: { id: string }) {
     assert(address && address.id);
+    if (!isAddressKey(address.id)) {
+      throw new Error('Unknown address');
+    }
     await this.retrieveFresh();
+    if (!this._metadata[address.id]) {
+      throw new Error('Unknown address');
+    }
     const patch: Record<string, string | null> = { [address.id]: null };
     if (this._metadata[ADDR_PRIMARY] === address.id) {
       const remaining = this._addresses.filter(a => a.id !== address.id);
@@ -277,6 +320,9 @@ export class CustomerPrivacy {
 
   async addressPromote(id: string) {
     assert(id);
+    if (!isAddressKey(id)) {
+      throw new Error('Unknown address');
+    }
     await this.retrieveFresh();
     if (!this._addresses.find(a => a.id === id)) {
       throw new Error('Unknown address');
@@ -290,6 +336,8 @@ export class CustomerPrivacy {
   async updateBilling(address: any) {
     const stripe = await $stripe.customers.update(this._id, { address });
     this._address = stripe.address || null;
+    this._metadata = stripe.metadata || this._metadata;
+    this._addresses = parseAddresses(this._metadata);
     this.store();
     return this._address;
   }
@@ -297,11 +345,14 @@ export class CustomerPrivacy {
   async updateShipping(shipping: any) {
     const stripe = await $stripe.customers.update(this._id, { shipping });
     this._shipping = stripe.shipping || null;
+    this._metadata = stripe.metadata || this._metadata;
+    this._addresses = parseAddresses(this._metadata);
     this.store();
     return this._shipping;
   }
 
   async updateProfile(profile: { email?: string; phone?: string; fname?: string; lname?: string }) {
+    await this.retrieveFresh();
     const update: any = { metadata: {} };
     if (profile.email) update.email = profile.email;
     if (profile.phone) update.phone = normalizePhone(profile.phone);
@@ -316,6 +367,7 @@ export class CustomerPrivacy {
     this._metadata = stripe.metadata || this._metadata;
     this._fname = this._metadata.fname || this._fname;
     this._lname = this._metadata.lname || this._lname;
+    this._addresses = parseAddresses(this._metadata);
     this.store();
     return this;
   }
