@@ -389,26 +389,20 @@ export class CustomerPrivacy {
       throw new Error('Unknown address');
     }
     await this.patchMetadata({ [ADDR_PRIMARY]: id });
-    this._addresses = this._addresses.map(a => Object.assign({}, a, { primary: a.id === id }));
-    this.store();
     return this;
   }
 
   async updateBilling(address: any) {
     const stripe = await $stripe.customers.update(this._id, { address });
     this._address = stripe.address || null;
-    this._metadata = stripe.metadata || this._metadata;
-    this._addresses = parseAddressBook(this._metadata);
-    this.store();
+    this.applyMetadata(stripe.metadata || this._metadata);
     return this._address;
   }
 
   async updateShipping(shipping: any) {
     const stripe = await $stripe.customers.update(this._id, { shipping });
     this._shipping = stripe.shipping || null;
-    this._metadata = stripe.metadata || this._metadata;
-    this._addresses = parseAddressBook(this._metadata);
-    this.store();
+    this.applyMetadata(stripe.metadata || this._metadata);
     return this._shipping;
   }
 
@@ -425,11 +419,9 @@ export class CustomerPrivacy {
     const stripe = await $stripe.customers.update(this._id, update);
     this._email = stripe.email || this._email;
     this._phone = stripe.phone || this._phone;
-    this._metadata = stripe.metadata || this._metadata;
+    this.applyMetadata(stripe.metadata || this._metadata);
     this._fname = this._metadata.fname || this._fname;
     this._lname = this._metadata.lname || this._lname;
-    this._addresses = parseAddressBook(this._metadata);
-    this.store();
     return this;
   }
 }
