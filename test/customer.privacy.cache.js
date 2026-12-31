@@ -9,7 +9,7 @@ config.configure(options.payment);
 const should = require('should');
 const { Customer, CustomerPrivacy, $stripe, unxor } = require('../dist');
 
-describe('user.privacy.cache', function() {
+describe('customer.privacy.cache', function() {
   this.timeout(20000);
 
   const created = [];
