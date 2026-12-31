@@ -108,4 +108,116 @@ describe('user.privacy.addresses', function() {
     fresh.addresses.should.be.an.Array();
     fresh.addresses.should.have.length(0);
   });
+
+  it('adding an address keeps a legacy addr-01 book and its primary', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.legacy@example.test',
+      'Barbara',
+      'Liskov',
+      '+41798880000',
+      '900024'
+    );
+    created.push(privacy.id);
+
+    const stripeId = unxor(privacy.id);
+    await $stripe.customers.update(stripeId, {
+      metadata: {
+        addr_seq: '',
+        addr_primary: '',
+        'addr-01': JSON.stringify({
+          id: 'addr-01',
+          name: 'Legacy',
+          streetAddress: 'rue legacy 1',
+          postalCode: '1201',
+          phone: '+41798880001'
+        })
+      }
+    });
+    CustomerPrivacy.clearCache(privacy.id);
+
+    const loaded = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    const added = await loaded.addressAdd({
+      name: 'Next',
+      note: '',
+      floor: '2',
+      streetAddress: 'rue next 2',
+      region: 'Genève',
+      postalCode: '1202',
+      phone: '+41798880002',
+      lat: 46.2,
+      lng: 6.14
+    });
+
+    CustomerPrivacy.clearCache(privacy.id);
+    const fresh = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    fresh.addresses.map(a => a.id).should.containEql('addr-01');
+    fresh.addresses.should.have.length(2);
+    added.id.should.not.equal('addr-01');
+    fresh.addresses.find(a => a.id === 'addr-01').primary.should.equal(true);
+    fresh.addresses.find(a => a.id === added.id).phone.should.equal('+41798880002');
+  });
+
+  it('partial address update keeps the stored phone', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.phone@example.test',
+      'Leslie',
+      'Lamport',
+      '+41799990000',
+      '900025'
+    );
+    created.push(privacy.id);
+
+    const added = await privacy.addressAdd({
+      name: 'Home',
+      note: '',
+      floor: '1',
+      streetAddress: 'rue phone 1',
+      region: 'Genève',
+      postalCode: '1203',
+      phone: '+41799990001',
+      lat: 46.2,
+      lng: 6.14
+    });
+    await privacy.addressUpdate({
+      id: added.id,
+      name: 'Home updated',
+      streetAddress: 'rue phone 1',
+      postalCode: '1203'
+    });
+
+    CustomerPrivacy.clearCache(privacy.id);
+    const fresh = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    fresh.addresses.find(a => a.id === added.id).phone.should.equal('+41799990001');
+    fresh.addresses.find(a => a.id === added.id).name.should.equal('Home updated');
+  });
+
+  it('address update and remove reject a non-address metadata key', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.guard@example.test',
+      'Niklaus',
+      'Wirth',
+      '+41790000000',
+      '900026'
+    );
+    created.push(privacy.id);
+
+    let updateFailed = false;
+    try {
+      await privacy.addressUpdate({ id: 'kng_balance', name: 'Nope' });
+    } catch (err) {
+      updateFailed = true;
+    }
+    let removeFailed = false;
+    try {
+      await privacy.addressRemove({ id: 'fname' });
+    } catch (err) {
+      removeFailed = true;
+    }
+    updateFailed.should.equal(true);
+    removeFailed.should.equal(true);
+
+    const stripe = await $stripe.customers.retrieve(unxor(privacy.id));
+    stripe.metadata.kng_balance.should.equal('0');
+    stripe.metadata.fname.should.equal('Niklaus');
+  });
 });

@@ -117,4 +117,21 @@ describe('user.privacy', function() {
     paid.balance.should.equal(balanceBefore);
     paid.addresses.map(a => a.id).should.containEql(a2.id);
   });
+
+  it('serialized privacy profile hides the Stripe id and raw metadata', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.serialize@example.test',
+      'Radia',
+      'Perlman',
+      '+41790001111',
+      '900027'
+    );
+    created.push(privacy.id);
+
+    const raw = JSON.stringify(privacy);
+    raw.should.not.containEql('cus_');
+    raw.should.not.containEql('_metadata');
+    Object.keys(privacy).should.not.containEql('_id');
+    Object.keys(privacy).should.not.containEql('_metadata');
+  });
 });

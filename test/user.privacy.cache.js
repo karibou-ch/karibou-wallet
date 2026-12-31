@@ -137,4 +137,26 @@ describe('user.privacy.cache', function() {
     paid.balance.should.equal(7.25);
     paid.addresses.length.should.equal(2);
   });
+
+  it('fresh read of a deleted customer clears the cached profile', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.cache.deleted@example.test',
+      'Frances',
+      'Allen',
+      '+41790002222',
+      '900028'
+    );
+    created.push(privacy.id);
+
+    await $stripe.customers.del(unxor(privacy.id));
+
+    let failed = false;
+    try {
+      await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    } catch (err) {
+      failed = true;
+    }
+    failed.should.equal(true);
+    should.not.exist(CustomerPrivacy.cached(privacy.id));
+  });
 });
