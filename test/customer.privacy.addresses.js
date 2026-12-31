@@ -251,6 +251,54 @@ describe('customer.privacy.addresses', function() {
     third.id.should.equal('addr-21');
   });
 
+  it('removing the highest legacy address does not free its id', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.legacyseq@example.test',
+      'Alan',
+      'Kay',
+      '+41793330000',
+      '900029'
+    );
+    created.push(privacy.id);
+    await $stripe.customers.update(unxor(privacy.id), {
+      metadata: {
+        addr_seq: '',
+        'addr-01': JSON.stringify({ id: 'addr-01', name: 'A', streetAddress: 'rue a', postalCode: '1201' }),
+        'addr-11': JSON.stringify({ id: 'addr-11', name: 'B', streetAddress: 'rue b', postalCode: '1202' })
+      }
+    });
+    CustomerPrivacy.clearCache(privacy.id);
+
+    const loaded = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    await loaded.addressRemove({ id: 'addr-11' });
+    const added = await loaded.addressAdd({ name: 'C', streetAddress: 'rue c', postalCode: '1203' });
+
+    added.id.should.not.equal('addr-11');
+    added.id.should.not.equal('addr-01');
+  });
+
+  it('Customer can remove an unreadable address', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.addr.repair@example.test',
+      'Grace',
+      'Hopper',
+      '+41794440000',
+      '900030'
+    );
+    created.push(privacy.id);
+    const good = await privacy.addressAdd({ name: 'Good', streetAddress: 'rue good', postalCode: '1209' });
+    await $stripe.customers.update(unxor(privacy.id), {
+      metadata: { 'addr-11': '{not-json' }
+    });
+    const customer = await Customer.get(privacy.id);
+
+    await customer.addressRemove({ id: 'addr-11' });
+
+    const fresh = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    fresh.addresses.map(a => a.id).should.eql([good.id]);
+    customer.addresses.map(a => a.id).should.eql([good.id]);
+  });
+
   it('Customer and CustomerPrivacy share one address book', async function() {
     const privacy = await CustomerPrivacy.create(
       'privacy.addr.shared@example.test',
