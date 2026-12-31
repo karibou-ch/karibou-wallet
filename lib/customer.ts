@@ -1097,7 +1097,7 @@ export class Customer {
 
       const stripe = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata}
+        {metadata: { [WALLET_BALANCE_META]: String(balance) }}
       );
 
       this._metadata = stripe.metadata;
@@ -1245,7 +1245,7 @@ function metadataElements(metadata,key) {
 //
 // private function to decode metadata
 function parseAddress(metadata) {
-  const keys = metadataElements(metadata,'addr');
+  const keys = Object.keys(metadata || {}).filter(k => /^addr-\d+$/.test(k));
   const addresses = [];
   keys.forEach(key => {
     try{
