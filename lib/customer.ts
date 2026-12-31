@@ -369,7 +369,7 @@ export class Customer {
     assert(this._metadata.lname);
     this.lock(_method);
     try{
-      const privacy = await CustomerPrivacy.get(this.id);
+      const privacy = await CustomerPrivacy.edit(this.id);
       const result = await action(privacy);
       Object.keys(this._metadata).filter(isAddressBookKey).forEach(key => {
         delete this._metadata[key];
