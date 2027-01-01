@@ -111,11 +111,44 @@ describe('customer.privacy', function() {
     fresh.addresses.find(a => a.id === a4.id).phone.should.equal('+41791110005');
     fresh.fname.should.equal('Grace');
     fresh.lname.should.equal('Hopper');
-    fresh.address.line1.should.equal('billing street 9');
+    fresh.billing.line1.should.equal('billing street 9');
 
     const paid = await Customer.get(privacy.id);
     paid.balance.should.equal(balanceBefore);
     paid.addresses.map(a => a.id).should.containEql(a2.id);
+  });
+
+  it('billing stays on Stripe and deliveries use only the metadata address book', async function() {
+    const privacy = await CustomerPrivacy.create(
+      'privacy.billing@example.test',
+      'Radia',
+      'Perlman',
+      '+41793330000',
+      '900032'
+    );
+    created.push(privacy.id);
+
+    should.not.exist(privacy.shipping);
+    should.not.exist(privacy.updateShipping);
+    should.not.exist(privacy.address);
+
+    await privacy.updateBilling({
+      line1: 'billing street 4',
+      postal_code: '1204',
+      city: 'Genève',
+      country: 'CH'
+    });
+    const delivery = await privacy.addressAdd(sampleAddress(1, '+41793330001'));
+
+    const stripe = await $stripe.customers.retrieve(unxor(privacy.id));
+    should.not.exist(stripe.shipping);
+    stripe.address.line1.should.equal('billing street 4');
+
+    CustomerPrivacy.clearCache(privacy.id);
+    const fresh = await CustomerPrivacy.get(privacy.id, { mode: 'fresh' });
+    fresh.billing.line1.should.equal('billing street 4');
+    fresh.addresses.map(a => a.id).should.eql([delivery.id]);
+    fresh.addresses[0].primary.should.equal(true);
   });
 
   it('serialized privacy profile hides the Stripe id and raw metadata', async function() {
