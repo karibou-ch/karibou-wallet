@@ -48,7 +48,8 @@ jobs:
               debug:true,
               shaSecret:'1234',
               stripePrivatekey:${{ secrets.stripe }},
-              stripeApiVersion:'2022-11-15',
+              stripeApiVersion:'2024-11-20.acacia',
+              overcaptureEnabled:false,
               webhookSecret: ${{ secrets.webhook }},
               grantSecret:${{ secrets.grant }}
             }
