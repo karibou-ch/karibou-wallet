@@ -11,8 +11,8 @@ const META_LIMIT = 500;
 // FIXME(security): fname, lname and each addr-N value store personal data in Stripe metadata.
 // Stripe asks not to put PII in metadata: the Dashboard, exports, support tools and any
 // holder of the secret key read it in clear, a metadata value is limited to 500 characters,
-// and metadata is copied into webhook payloads. Billing and the primary delivery address
-// belong on Customer.address and Customer.shipping. Extra delivery addresses need a store
+// and metadata is copied into webhook payloads. Billing belongs on Customer.address,
+// exposed as billing. Delivery addresses stay in metadata until they have a store
 // whose keys we control.
 
 export type PrivacyMode = 'cached' | 'load' | 'fresh';
@@ -131,8 +131,7 @@ export class CustomerPrivacy {
   private _lname: string;
   private _uid: string;
   private _addresses: PrivacyAddress[];
-  private _address: any;
-  private _shipping: any;
+  private _billing: any;
   private _metadata: Record<string, string>;
 
   private constructor(stripe: any, { strict = true }: { strict?: boolean } = {}) {
@@ -143,8 +142,7 @@ export class CustomerPrivacy {
     this._fname = (stripe.metadata && stripe.metadata.fname) || '';
     this._lname = (stripe.metadata && stripe.metadata.lname) || '';
     this._uid = (stripe.metadata && stripe.metadata.uid) || '';
-    this._address = stripe.address || null;
-    this._shipping = stripe.shipping || null;
+    this._billing = stripe.address || null;
     this._metadata = {};
     this._addresses = [];
     nonEnumerableProperties(this);
@@ -211,12 +209,8 @@ export class CustomerPrivacy {
     return addressBookMetadata(this._metadata);
   }
 
-  get address() {
-    return this._address;
-  }
-
-  get shipping() {
-    return this._shipping;
+  get billing() {
+    return this._billing;
   }
 
   static cached(id: string) {
@@ -305,8 +299,7 @@ export class CustomerPrivacy {
     this._phone = stripe.phone || '';
     this._fname = (stripe.metadata && stripe.metadata.fname) || '';
     this._lname = (stripe.metadata && stripe.metadata.lname) || '';
-    this._address = stripe.address || null;
-    this._shipping = stripe.shipping || null;
+    this._billing = stripe.address || null;
     this.applyMetadata(stripe.metadata || {});
     return stripe;
   }
@@ -401,16 +394,9 @@ export class CustomerPrivacy {
 
   async updateBilling(address: any) {
     const stripe = await $stripe.customers.update(this._id, { address });
-    this._address = stripe.address || null;
+    this._billing = stripe.address || null;
     this.applyMetadata(stripe.metadata || this._metadata);
-    return this._address;
-  }
-
-  async updateShipping(shipping: any) {
-    const stripe = await $stripe.customers.update(this._id, { shipping });
-    this._shipping = stripe.shipping || null;
-    this.applyMetadata(stripe.metadata || this._metadata);
-    return this._shipping;
+    return this._billing;
   }
 
   async updateProfile(profile: { email?: string; phone?: string; fname?: string; lname?: string }) {
