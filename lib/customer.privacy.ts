@@ -8,6 +8,13 @@ const ADDR_SEQ = 'addr_seq';
 const ADDR_PRIMARY = 'addr_primary';
 const META_LIMIT = 500;
 
+// FIXME(security): fname, lname and each addr-N value store personal data in Stripe metadata.
+// Stripe asks not to put PII in metadata: the Dashboard, exports, support tools and any
+// holder of the secret key read it in clear, a metadata value is limited to 500 characters,
+// and metadata is copied into webhook payloads. Billing and the primary delivery address
+// belong on Customer.address and Customer.shipping. Extra delivery addresses need a store
+// whose keys we control.
+
 export type PrivacyMode = 'cached' | 'load' | 'fresh';
 
 export interface PrivacyAddress extends KngPaymentAddress {
