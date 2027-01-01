@@ -38,9 +38,9 @@
     "should": "^13.2.3",
     "uglify-js": "^3.17.4"
   },
-  "engine": [
-    "node >=16.x.0"
-  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "predeploy": "npm version patch --no-git-tag-version",
     "deploy": "npm run predeploy && npm run build && npm publish ./",
