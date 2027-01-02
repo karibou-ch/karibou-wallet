@@ -301,14 +301,12 @@ export class CustomerPrivacy {
         if (err && err.code === 'customer_deleted') throw err;
         throw parseError(err);
       } finally {
-        if (coalesce && inflight.get(stripeId) === task) {
+        if (inflight.get(stripeId) === task) {
           inflight.delete(stripeId);
         }
       }
     })();
-    if (coalesce) {
-      inflight.set(stripeId, task);
-    }
+    inflight.set(stripeId, task);
     return task;
   }
 
