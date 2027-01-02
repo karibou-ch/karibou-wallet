@@ -1085,8 +1085,15 @@ export class SubscriptionContract {
       // 1. update all the contract
       const shippingFeesFromContract = this.content.services.find(service => service.id =='shipping');
       shipping = shipping || this.shipping;
-      dayOfWeek = dayOfWeek || this.content.dayOfWeek;
-      shipping.price = shipping.price|| shippingFeesFromContract?.fees || 0;
+      if (dayOfWeek === undefined || dayOfWeek === null || dayOfWeek === '') {
+        dayOfWeek = this.content.dayOfWeek;
+      } else {
+        dayOfWeek = +dayOfWeek;
+      }
+      // price 0 is a real admin fee, not a missing value
+      if (shipping && (shipping.price === undefined || shipping.price === null || shipping.price === '')) {
+        shipping.price = shippingFeesFromContract?.fees || 0;
+      }
 
       //
       // validate fees range [0..1]
