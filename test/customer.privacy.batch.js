@@ -244,6 +244,59 @@ describe('customer.privacy.batch', function() {
     }
   });
 
+  it('fresh read started during an in-flight load still updates the cache when load finishes first', async function() {
+    const origRetrieve = $stripe.customers.retrieve;
+    const stripeId = 'cus_batch_fresh_over_load';
+    CustomerPrivacy.clearCache(stripeId);
+
+    let calls = 0;
+    let releaseLoad;
+    let releaseFresh;
+    const loadBlocked = new Promise(resolve => { releaseLoad = resolve; });
+    const freshBlocked = new Promise(resolve => { releaseFresh = resolve; });
+
+    $stripe.customers.retrieve = async function(id) {
+      calls += 1;
+      if (calls === 1) {
+        await loadBlocked;
+        return {
+          id,
+          email: 'older.load@example.test',
+          phone: '',
+          metadata: { uid: '900108', fname: 'Older', lname: 'Load' }
+        };
+      }
+      await freshBlocked;
+      return {
+        id,
+        email: 'newer.fresh@example.test',
+        phone: '',
+        metadata: { uid: '900108', fname: 'Newer', lname: 'Fresh' }
+      };
+    };
+
+    try {
+      const loadPromise = CustomerPrivacy.get(stripeId);
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      const freshPromise = CustomerPrivacy.get(stripeId, { mode: 'fresh' });
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      releaseLoad();
+      const loaded = await loadPromise;
+      loaded.email.should.equal('older.load@example.test');
+      should.not.exist(CustomerPrivacy.cached(stripeId));
+
+      releaseFresh();
+      const fresh = await freshPromise;
+      fresh.email.should.equal('newer.fresh@example.test');
+      CustomerPrivacy.cached(stripeId).email.should.equal('newer.fresh@example.test');
+    } finally {
+      $stripe.customers.retrieve = origRetrieve;
+      CustomerPrivacy.clearCache(stripeId);
+    }
+  });
+
   it('isolates deleted and errored customers without failing the batch (live Stripe)', async function() {
     const alive = await CustomerPrivacy.create(
       'privacy.batch.alive@example.test',
