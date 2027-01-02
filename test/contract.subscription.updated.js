@@ -222,6 +222,16 @@ describe("Class subscription.updated", function(){
     defaultSub.content.dayOfWeek.should.equal(dayOfWeek)
   });
 
+  it("SubscriptionContract update keeps shipping price 0", async function() {
+    const fees = 0.07;
+    const dayOfWeek = 4;
+    const contract = await subscription.SubscriptionContract.get(defaultSub.id);
+    const freeShipping = Object.assign({}, shipping, { price: 0 });
+    defaultSub = await contract.update([], { shipping: freeShipping, dayOfWeek, fees });
+    const SH = defaultSub.content.services.find(service => service.title == 'shipping');
+    SH.fees.should.equal(0);
+  });
+
   it("SubscriptionContract update only shipping address and cost", async function() {
     const fees = 0.07;
     const dayOfWeek = 4; // tuesday
