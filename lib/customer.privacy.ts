@@ -4,6 +4,12 @@ import Config, { nonEnumerableProperties } from './config';
 
 const privacyCache = new (require('lru-cache').LRUCache)({ ttl: 1000 * 60 * 60 * 24, max: 2000 });
 const inflight = new Map<string, Promise<CustomerPrivacy>>();
+const cacheGeneration = new Map<string, number>();
+
+function bumpGeneration(stripeId: string) {
+  cacheGeneration.set(stripeId, (cacheGeneration.get(stripeId) || 0) + 1);
+  inflight.delete(stripeId);
+}
 
 const ADDR_SEQ = 'addr_seq';
 const ADDR_PRIMARY = 'addr_primary';
@@ -148,7 +154,7 @@ export class CustomerPrivacy {
   private _billing: any;
   private _metadata: Record<string, string>;
 
-  private constructor(stripe: any, { strict = true }: { strict?: boolean } = {}) {
+  private constructor(stripe: any, { strict = true, cache = true }: { strict?: boolean; cache?: boolean } = {}) {
     assert(stripe && stripe.id);
     this._id = stripe.id;
     this._email = stripe.email || '';
@@ -163,7 +169,7 @@ export class CustomerPrivacy {
     if (strict) {
       this._metadata = stripe.metadata || {};
       this._addresses = parseAddressBook(this._metadata);
-      this.store();
+      if (cache) this.store();
     } else {
       this.applyMetadata(stripe.metadata || {});
     }
@@ -183,6 +189,7 @@ export class CustomerPrivacy {
   }
 
   private store() {
+    bumpGeneration(this._id);
     privacyCache.set(this._id, this);
     privacyCache.set(xor(this._id), this);
   }
@@ -243,9 +250,12 @@ export class CustomerPrivacy {
   static clearCache(id: string) {
     if (!id) return;
     try {
-      for (const key of cacheKeys(id)) privacyCache.delete(key);
+      const stripeId = stripeIdOf(id);
+      bumpGeneration(stripeId);
+      for (const key of cacheKeys(stripeId)) privacyCache.delete(key);
     } catch (err) {
       privacyCache.delete(id);
+      inflight.delete(id);
     }
   }
 
@@ -273,6 +283,7 @@ export class CustomerPrivacy {
       const pending = inflight.get(stripeId);
       if (pending) return pending;
     }
+    const gen = cacheGeneration.get(stripeId) || 0;
     const task = (async () => {
       try {
         const stripe = await $stripe.customers.retrieve(stripeId) as any;
@@ -282,7 +293,8 @@ export class CustomerPrivacy {
           err.code = 'customer_deleted';
           throw err;
         }
-        return new CustomerPrivacy(stripe);
+        const stale = (cacheGeneration.get(stripeId) || 0) !== gen;
+        return new CustomerPrivacy(stripe, { cache: !stale });
       } catch (err) {
         if (err && err.code === 'customer_deleted') throw err;
         throw parseError(err);
@@ -371,6 +383,16 @@ export class CustomerPrivacy {
         const stripeId = queue[cursor++];
         const aliases = byStripeId.get(stripeId) || [];
         let entry: PrivacyBatchEntry;
+        if (mode !== 'fresh') {
+          const hit = CustomerPrivacy.cached(stripeId);
+          if (hit) {
+            entry = { status: 'ok', privacy: hit };
+            for (const alias of aliases) {
+              results.set(alias, entry);
+            }
+            continue;
+          }
+        }
         try {
           const privacy = await CustomerPrivacy.fetchOne(stripeId, { coalesce: mode !== 'fresh' });
           entry = { status: 'ok', privacy };
