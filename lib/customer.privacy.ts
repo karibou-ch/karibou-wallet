@@ -181,6 +181,7 @@ export class CustomerPrivacy {
     this._metadata = metadata;
     try {
       this._addresses = parseAddressBook(metadata);
+      bumpGeneration(this._id);
       this.store();
     } catch (err) {
       this._addresses = parseAddressBook(metadata, { strict: false });
@@ -189,7 +190,6 @@ export class CustomerPrivacy {
   }
 
   private store() {
-    bumpGeneration(this._id);
     privacyCache.set(this._id, this);
     privacyCache.set(xor(this._id), this);
   }
@@ -282,6 +282,8 @@ export class CustomerPrivacy {
     if (coalesce) {
       const pending = inflight.get(stripeId);
       if (pending) return pending;
+    } else {
+      bumpGeneration(stripeId);
     }
     const gen = cacheGeneration.get(stripeId) || 0;
     const task = (async () => {
