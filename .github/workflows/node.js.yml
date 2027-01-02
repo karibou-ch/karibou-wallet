@@ -18,7 +18,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [18.x]
+        node-version: [22.x]
         # See supported Node.js release schedule at https://nodejs.org/en/about/releases/
         # mongodb-version: ['4.4']
         
@@ -48,7 +48,8 @@ jobs:
               debug:true,
               shaSecret:'1234',
               stripePrivatekey:${{ secrets.stripe }},
-              stripeApiVersion:'2022-11-15',
+              stripeApiVersion:'2024-11-20.acacia',
+              overcaptureEnabled:false,
               webhookSecret: ${{ secrets.webhook }},
               grantSecret:${{ secrets.grant }}
             }

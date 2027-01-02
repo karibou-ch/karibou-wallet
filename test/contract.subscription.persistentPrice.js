@@ -46,7 +46,7 @@ describe("Class subscription.persistentPrice", function() {
     // 2. Ajouter méthode de paiement
     methodValid = await $stripe.paymentMethods.create({
       type: 'card',
-      card: { number: '4242424242424242', exp_month: 12, exp_year: 2026, cvc: '314' }
+      card: { number: '4242424242424242', exp_month: 12, exp_year: 2035, cvc: '314' }
     });
     await $stripe.paymentMethods.attach(methodValid.id, { customer: unxor(defaultCustomer.id) });
     await $stripe.customers.update(unxor(defaultCustomer.id), {

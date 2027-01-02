@@ -4,6 +4,7 @@ import { $stripe, stripeParseError, crypto_randomToken, crypto_fingerprint, xor,
          KngPayment, KngPaymentAddress, KngCard, CashBalance, CreditBalance, dateFromExpiry, parseYear, 
          normalizePhone, round1cts} from './payments';
 import Config, { nonEnumerableProperties } from './config';
+import { CustomerPrivacy, parseAddressBook, isAddressBookKey } from './customer.privacy';
 import { createVaucher, KngCreateCustomerVaucherOptions, KngCreatedCustomerVaucher } from './customer.vaucher';
 
 //
@@ -89,7 +90,7 @@ export class Customer {
     //
     // when loading existant customer
     this._sources = [];
-    this._addresses = parseAddress(metadata);
+    this._addresses = parseAddressBook(metadata, { strict: false });
 
     //
     // put this new customer in cache 4h
@@ -360,96 +361,48 @@ export class Customer {
 
   }
 
-  async addressAdd(address: KngPaymentAddress) {
+  //
+  // the address book belongs to CustomerPrivacy, Customer only mirrors it
+  private async withAddressBook(_method: string, action: (privacy: CustomerPrivacy) => Promise<any>) {
     assert(this._metadata.uid);
     assert(this._metadata.fname);
     assert(this._metadata.lname);
-    const _method = 'addaddress';
     this.lock(_method);
     try{
-      const keys = metadataElements(this._metadata,'addr');
-      address.id = 'addr-' + keys.length + 1;
-      if(address.phone) {
-        address.phone = normalizePhone(address.phone);
-      }
-      this._metadata[address.id] = JSON.stringify(address,null,0);
-      const customer = await $stripe.customers.update(
-        this._id,
-        {metadata: this._metadata, expand: ['cash_balance']}
-      );
-      
-      this._metadata = customer.metadata;
-      this._addresses = parseAddress(customer.metadata);  
-
-      //
-      // put this new customer in cache 4h
+      const privacy = await CustomerPrivacy.edit(this.id);
+      const result = await action(privacy);
+      Object.keys(this._metadata).filter(isAddressBookKey).forEach(key => {
+        delete this._metadata[key];
+      });
+      Object.assign(this._metadata, privacy.addressMetadata);
+      this._addresses = parseAddressBook(this._metadata, { strict: false });
       cache.set(this.id,this);
-      return Object.assign({},address);
+      return result;
     }catch(err) {
       throw parseError(err);
     }finally{
       this.unlock(_method);
-    }     
+    }
+  }
+
+  async addressAdd(address: KngPaymentAddress) {
+    const stored = await this.withAddressBook('addaddress', privacy => privacy.addressAdd(address));
+    address.id = stored.id;
+    if(stored.phone) {
+      address.phone = stored.phone;
+    }
+    return stored;
   }
 
   async addressRemove(address: KngPaymentAddress) {
-    assert(this._metadata.uid);
-    assert(this._metadata.fname);
-    assert(this._metadata.lname);
-    assert(this._metadata[address.id]);
-    const _method = 'addressRemove';
-    this.lock(_method);
-
-    try{
-      this._metadata[address.id] = null;
-      const customer = await $stripe.customers.update(
-        this._id,
-        {metadata: this._metadata, expand: ['cash_balance']}
-      );
-      
-      this._metadata = customer.metadata;
-      this._addresses = parseAddress(customer.metadata); 
-      //
-      // put this new customer in cache 4h
-      cache.set(this.id,this);
-      return this;
-    }catch(err) {
-      throw parseError(err);
-    }finally{
-      this.unlock(_method);
-    }     
+    await this.withAddressBook('addressRemove', privacy => privacy.addressRemove(address));
+    return this;
   }
 
   async addressUpdate(address: KngPaymentAddress) {
-    assert(this._metadata.uid);
-    assert(this._metadata.fname);
-    assert(this._metadata.lname);
-    assert(this._metadata[address.id]);
-    const _method = 'addressUpdate';
-    this.lock(_method);
-
-    try{
-      if(address.phone) {
-        address.phone = normalizePhone(address.phone);
-      }
-      this._metadata[address.id] = JSON.stringify(address,null,0);
-      const customer = await $stripe.customers.update(
-        this._id,
-        {metadata: this._metadata, expand: ['cash_balance']}
-      );
-      
-      this._metadata = customer.metadata;
-      this._addresses = parseAddress(customer.metadata);  
-      //
-      // put this new customer in cache 4h
-      cache.set(this.id,this);
-      return this;
-    }catch(err) {
-      throw parseError(err);
-    }finally{
-      this.unlock(_method);
-    }     
-  }  
+    await this.withAddressBook('addressUpdate', privacy => privacy.addressUpdate(address));
+    return this;
+  }
 
   /**
   * ## customer.addMethodIntent()
@@ -778,7 +731,10 @@ export class Customer {
   
       const customer = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata}
+        {metadata: {
+          allowCredit: this._metadata.allowCredit == null ? '' : this._metadata.allowCredit,
+          creditbalance: this._metadata.creditbalance == null ? '' : this._metadata.creditbalance
+        }}
       );
   
       //
@@ -813,12 +769,12 @@ export class Customer {
       this._metadata['cashbalance'] = JSON.stringify(cashbalance,null,0);
       const customer = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata,expand:['cash_balance']}
+        {metadata: { cashbalance: this._metadata.cashbalance },expand:['cash_balance']}
       );
   
       this._cashbalance = customer.cash_balance ||{};
       this._metadata = customer.metadata;
-      this._addresses = parseAddress(customer.metadata);  
+      this._addresses = parseAddressBook(customer.metadata, { strict: false });  
   
       const index = this._sources.findIndex(card => card.alias == (cashbalance.alias));;
       if(index>-1){
@@ -990,7 +946,7 @@ export class Customer {
         this._metadata['allowCredit'] = null;
         const customer = await $stripe.customers.update(
           this._id,
-          {metadata: this._metadata}
+          {metadata: { creditbalance: '', allowCredit: '' }}
         );
         this._sources.splice(index, 1);
         //
@@ -1005,7 +961,7 @@ export class Customer {
         this._metadata['cashbalance'] = null;
         const customer = await $stripe.customers.update(
           this._id,
-          {metadata: this._metadata}
+          {metadata: { cashbalance: '' }}
         );
     
         this._sources.splice(index, 1);
@@ -1097,7 +1053,7 @@ export class Customer {
 
       const stripe = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata}
+        {metadata: { [WALLET_BALANCE_META]: String(balance) }}
       );
 
       this._metadata = stripe.metadata;
@@ -1126,7 +1082,7 @@ export class Customer {
     try{
       const updated:any= {
         expand: ['cash_balance'],
-        metadata:this._metadata
+        metadata: {}
       };
       if(identity.fname){
         updated.metadata.fname = identity.fname;
@@ -1201,7 +1157,7 @@ export class Customer {
       this._metadata[WALLET_BALANCE_META] = String(this._balance);
       const stripe = await $stripe.customers.update(
         this._id,
-        {metadata: this._metadata}
+        {metadata: { [WALLET_BALANCE_META]: String(this._balance) }}
       );
       this._metadata = stripe.metadata;
       stripeInvoiceBalance = stripe.balance;
@@ -1239,23 +1195,6 @@ function parseWalletBalanceCents(metadata, fallbackCents) {
 // private function to get metadata keys
 function metadataElements(metadata,key) {
   return Object.keys(metadata).filter(k => k.indexOf(key)>-1);
-}
-
-
-//
-// private function to decode metadata
-function parseAddress(metadata) {
-  const keys = metadataElements(metadata,'addr');
-  const addresses = [];
-  keys.forEach(key => {
-    try{
-      const address = JSON.parse(metadata[key]) as KngPaymentAddress;
-      addresses.push(address);  
-    }catch(err){
-      console.log('---- DBG error parseAddress',err);
-    }
-  })
-  return addresses;
 }
 
 
