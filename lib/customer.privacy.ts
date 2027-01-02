@@ -3,10 +3,19 @@ import { $stripe, stripeParseError, xor, unxor, normalizePhone, KngPaymentAddres
 import Config, { nonEnumerableProperties } from './config';
 
 const privacyCache = new (require('lru-cache').LRUCache)({ ttl: 1000 * 60 * 60 * 24, max: 2000 });
+const inflight = new Map<string, Promise<CustomerPrivacy>>();
+const cacheGeneration = new Map<string, number>();
+
+function bumpGeneration(stripeId: string) {
+  cacheGeneration.set(stripeId, (cacheGeneration.get(stripeId) || 0) + 1);
+  inflight.delete(stripeId);
+}
 
 const ADDR_SEQ = 'addr_seq';
 const ADDR_PRIMARY = 'addr_primary';
 const META_LIMIT = 500;
+const DEFAULT_BATCH_CONCURRENCY = 6;
+const MAX_BATCH_CONCURRENCY = 20;
 
 // FIXME(security): fname, lname and each addr-N value store personal data in Stripe metadata.
 // Stripe asks not to put PII in metadata: the Dashboard, exports, support tools and any
@@ -16,6 +25,17 @@ const META_LIMIT = 500;
 // whose keys we control.
 
 export type PrivacyMode = 'cached' | 'load' | 'fresh';
+
+export interface PrivacyBatchOptions {
+  mode?: PrivacyMode;
+  concurrency?: number;
+}
+
+export interface PrivacyBatchEntry {
+  status: 'ok' | 'miss' | 'deleted' | 'error';
+  privacy?: CustomerPrivacy;
+  error?: any;
+}
 
 export interface PrivacyAddress extends KngPaymentAddress {
   primary?: boolean;
@@ -134,7 +154,7 @@ export class CustomerPrivacy {
   private _billing: any;
   private _metadata: Record<string, string>;
 
-  private constructor(stripe: any, { strict = true }: { strict?: boolean } = {}) {
+  private constructor(stripe: any, { strict = true, cache = true }: { strict?: boolean; cache?: boolean } = {}) {
     assert(stripe && stripe.id);
     this._id = stripe.id;
     this._email = stripe.email || '';
@@ -149,7 +169,7 @@ export class CustomerPrivacy {
     if (strict) {
       this._metadata = stripe.metadata || {};
       this._addresses = parseAddressBook(this._metadata);
-      this.store();
+      if (cache) this.store();
     } else {
       this.applyMetadata(stripe.metadata || {});
     }
@@ -161,6 +181,7 @@ export class CustomerPrivacy {
     this._metadata = metadata;
     try {
       this._addresses = parseAddressBook(metadata);
+      bumpGeneration(this._id);
       this.store();
     } catch (err) {
       this._addresses = parseAddressBook(metadata, { strict: false });
@@ -229,9 +250,12 @@ export class CustomerPrivacy {
   static clearCache(id: string) {
     if (!id) return;
     try {
-      for (const key of cacheKeys(id)) privacyCache.delete(key);
+      const stripeId = stripeIdOf(id);
+      bumpGeneration(stripeId);
+      for (const key of cacheKeys(stripeId)) privacyCache.delete(key);
     } catch (err) {
       privacyCache.delete(id);
+      inflight.delete(id);
     }
   }
 
@@ -254,6 +278,38 @@ export class CustomerPrivacy {
     }
   }
 
+  private static async fetchOne(stripeId: string, { coalesce = true }: { coalesce?: boolean } = {}) {
+    if (coalesce) {
+      const pending = inflight.get(stripeId);
+      if (pending) return pending;
+    } else {
+      bumpGeneration(stripeId);
+    }
+    const gen = cacheGeneration.get(stripeId) || 0;
+    const task = (async () => {
+      try {
+        const stripe = await $stripe.customers.retrieve(stripeId) as any;
+        if (stripe.deleted) {
+          CustomerPrivacy.clearCache(stripeId);
+          const err: any = new Error('Ce compte client a été définitivement supprimé');
+          err.code = 'customer_deleted';
+          throw err;
+        }
+        const stale = (cacheGeneration.get(stripeId) || 0) !== gen;
+        return new CustomerPrivacy(stripe, { cache: !stale });
+      } catch (err) {
+        if (err && err.code === 'customer_deleted') throw err;
+        throw parseError(err);
+      } finally {
+        if (inflight.get(stripeId) === task) {
+          inflight.delete(stripeId);
+        }
+      }
+    })();
+    inflight.set(stripeId, task);
+    return task;
+  }
+
   static async get(id: string, { mode = 'load' }: { mode?: PrivacyMode } = {}) {
     if (mode === 'cached') {
       return CustomerPrivacy.cached(id);
@@ -263,15 +319,103 @@ export class CustomerPrivacy {
       if (hit) return hit;
     }
     try {
-      const stripe = await $stripe.customers.retrieve(stripeIdOf(id)) as any;
-      if (stripe.deleted) {
-        CustomerPrivacy.clearCache(id);
-        throw new Error('Ce compte client a été définitivement supprimé');
-      }
-      return new CustomerPrivacy(stripe);
+      const stripeId = stripeIdOf(id);
+      return await CustomerPrivacy.fetchOne(stripeId, { coalesce: mode !== 'fresh' });
     } catch (err) {
+      if (err && err.code === 'customer_deleted') throw err;
       throw parseError(err);
     }
+  }
+
+  static async getMany(
+    ids: string[],
+    { mode = 'load', concurrency = DEFAULT_BATCH_CONCURRENCY }: PrivacyBatchOptions = {}
+  ): Promise<Map<string, PrivacyBatchEntry>> {
+    const results = new Map<string, PrivacyBatchEntry>();
+    if (!Array.isArray(ids) || !ids.length) {
+      return results;
+    }
+
+    const byStripeId = new Map<string, string[]>();
+    for (const rawId of ids) {
+      if (!rawId) continue;
+      if (results.has(rawId)) continue;
+
+      let stripeId: string;
+      try {
+        stripeId = stripeIdOf(rawId);
+      } catch (err) {
+        results.set(rawId, { status: 'error', error: err });
+        continue;
+      }
+
+      if (mode !== 'fresh') {
+        const hit = CustomerPrivacy.cached(stripeId);
+        if (hit) {
+          results.set(rawId, { status: 'ok', privacy: hit });
+          continue;
+        }
+        if (mode === 'cached') {
+          results.set(rawId, { status: 'miss' });
+          continue;
+        }
+      }
+
+      const group = byStripeId.get(stripeId);
+      if (group) {
+        if (group.indexOf(rawId) === -1) group.push(rawId);
+      } else {
+        byStripeId.set(stripeId, [rawId]);
+      }
+    }
+
+    const queue = Array.from(byStripeId.keys());
+    if (!queue.length) {
+      return results;
+    }
+
+    const limit = Math.max(1, Math.min(MAX_BATCH_CONCURRENCY, Math.floor(concurrency) || DEFAULT_BATCH_CONCURRENCY));
+    const workerCount = Math.min(limit, queue.length);
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < queue.length) {
+        const stripeId = queue[cursor++];
+        const aliases = byStripeId.get(stripeId) || [];
+        let entry: PrivacyBatchEntry;
+        if (mode !== 'fresh') {
+          const hit = CustomerPrivacy.cached(stripeId);
+          if (hit) {
+            entry = { status: 'ok', privacy: hit };
+            for (const alias of aliases) {
+              results.set(alias, entry);
+            }
+            continue;
+          }
+        }
+        try {
+          const privacy = await CustomerPrivacy.fetchOne(stripeId, { coalesce: mode !== 'fresh' });
+          entry = { status: 'ok', privacy };
+        } catch (err) {
+          if (err && err.code === 'customer_deleted') {
+            entry = { status: 'deleted', error: err };
+          } else {
+            entry = { status: 'error', error: err };
+          }
+        }
+        for (const alias of aliases) {
+          results.set(alias, entry);
+        }
+      }
+    };
+
+    const workers: Promise<void>[] = [];
+    for (let i = 0; i < workerCount; i++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+
+    return results;
   }
 
   //
