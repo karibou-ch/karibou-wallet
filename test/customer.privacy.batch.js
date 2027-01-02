@@ -143,6 +143,107 @@ describe('customer.privacy.batch', function() {
     }
   });
 
+  it('re-checks cache when a queued getMany item starts after being cached meanwhile', async function() {
+    const origRetrieve = $stripe.customers.retrieve;
+    const idA = 'cus_batch_recheck_a';
+    const idB = 'cus_batch_recheck_b';
+    CustomerPrivacy.clearCache(idA);
+    CustomerPrivacy.clearCache(idB);
+
+    let callsB = 0;
+    let releaseA;
+    const aBlocked = new Promise(resolve => { releaseA = resolve; });
+
+    $stripe.customers.retrieve = async function(id) {
+      if (id === idA) {
+        await aBlocked;
+        return {
+          id: idA,
+          email: 'a@example.test',
+          phone: '',
+          metadata: { uid: '900105', fname: 'A', lname: 'One' }
+        };
+      }
+      callsB += 1;
+      return {
+        id: idB,
+        email: 'b.fresh@example.test',
+        phone: '',
+        metadata: { uid: '900106', fname: 'B', lname: 'Fresh' }
+      };
+    };
+
+    try {
+      const batchPromise = CustomerPrivacy.getMany([idA, idB], { concurrency: 1 });
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      // While idB is waiting behind idA, a fresh read populates the cache for idB.
+      await CustomerPrivacy.get(idB, { mode: 'fresh' });
+      callsB.should.equal(1);
+
+      releaseA();
+      const res = await batchPromise;
+      callsB.should.equal(1);
+      res.get(idB).status.should.equal('ok');
+      res.get(idB).privacy.email.should.equal('b.fresh@example.test');
+    } finally {
+      $stripe.customers.retrieve = origRetrieve;
+      CustomerPrivacy.clearCache(idA);
+      CustomerPrivacy.clearCache(idB);
+    }
+  });
+
+  it('does not coalesce across clearCache or repopulate cache with a stale in-flight read', async function() {
+    const origRetrieve = $stripe.customers.retrieve;
+    const stripeId = 'cus_batch_invalidate';
+    CustomerPrivacy.clearCache(stripeId);
+
+    let calls = 0;
+    let releaseFirst;
+    const firstBlocked = new Promise(resolve => { releaseFirst = resolve; });
+
+    $stripe.customers.retrieve = async function(id) {
+      calls += 1;
+      const attempt = calls;
+      if (attempt === 1) {
+        await firstBlocked;
+        return {
+          id,
+          email: 'stale@example.test',
+          phone: '',
+          metadata: { uid: '900107', fname: 'Stale', lname: 'Old' }
+        };
+      }
+      return {
+        id,
+        email: 'newer@example.test',
+        phone: '',
+        metadata: { uid: '900107', fname: 'Newer', lname: 'Fresh' }
+      };
+    };
+
+    try {
+      const firstPromise = CustomerPrivacy.get(stripeId);
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      CustomerPrivacy.clearCache(stripeId);
+
+      const second = await CustomerPrivacy.get(stripeId);
+      calls.should.equal(2);
+      second.email.should.equal('newer@example.test');
+
+      releaseFirst();
+      const first = await firstPromise;
+      first.email.should.equal('stale@example.test');
+
+      // The stale response must not have overwritten the newer cached profile.
+      CustomerPrivacy.cached(stripeId).email.should.equal('newer@example.test');
+    } finally {
+      $stripe.customers.retrieve = origRetrieve;
+      CustomerPrivacy.clearCache(stripeId);
+    }
+  });
+
   it('isolates deleted and errored customers without failing the batch (live Stripe)', async function() {
     const alive = await CustomerPrivacy.create(
       'privacy.batch.alive@example.test',
